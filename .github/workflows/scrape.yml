@@ -1,0 +1,354 @@
+name: Scrape AmbitionBox Salaries
+
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: "Phase to run"
+        required: true
+        type: choice
+        options:
+          - discover
+          - scrape
+          - scrape-all
+          - merge
+        default: scrape
+      batch_start:
+        description: "Starting company index (for scrape phase)"
+        required: false
+        type: string
+        default: "0"
+      batch_size:
+        description: "Number of companies per batch (for scrape phase)"
+        required: false
+        type: string
+        default: "25"
+      with_locations:
+        description: "Scrape per-location data (much slower)"
+        required: false
+        type: boolean
+        default: true
+      max_pages:
+        description: "Max listing pages to crawl (for discover phase)"
+        required: false
+        type: string
+        default: "500"
+      max_salary_pages:
+        description: "Max salary pages per company (override MAX_SALARY_PAGES)"
+        required: false
+        type: string
+        default: "50"
+      target_companies:
+        description: "Min companies to discover (for discover/scrape-all)"
+        required: false
+        type: string
+        default: "500"
+      locations:
+        description: "Comma-separated city slugs for discovery (empty = default metro cities)"
+        required: false
+        type: string
+        default: ""
+      cs_only:
+        description: "Only keep CS/IT/Data roles (filter by keyword match on job_role)"
+        required: false
+        type: boolean
+        default: false
+      all_locations:
+        description: "Scrape ALL locations (not just metro cities). Only applies when with_locations is true."
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  # ============================================================
+  # Single-phase operations: discover / scrape (single batch) / merge
+  # ============================================================
+  run:
+    if: ${{ inputs.phase != 'scrape-all' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DELAY_MIN: "0.5"
+      DELAY_MAX: "1.0"
+      WORKERS: "6"
+      MAX_SALARY_PAGES: "${{ inputs.max_salary_pages }}"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: false
+
+      - name: Install dependencies
+        run: uv sync
+
+      # --- Discover phase ---
+      - name: Discover companies
+        if: ${{ inputs.phase == 'discover' }}
+        run: |
+          ARGS="--max-pages ${{ inputs.max_pages }} --target ${{ inputs.target_companies }}"
+          if [ -n "${{ inputs.locations }}" ]; then
+            ARGS="$ARGS --locations ${{ inputs.locations }}"
+          fi
+          uv run python scripts/run_discover.py $ARGS
+
+      # --- Scrape phase ---
+      - name: Scrape salaries
+        if: ${{ inputs.phase == 'scrape' }}
+        run: |
+          ARGS="--start ${{ inputs.batch_start }} --size ${{ inputs.batch_size }}"
+          if [ "${{ inputs.with_locations }}" = "true" ]; then
+            ARGS="$ARGS --with-locations"
+          fi
+          if [ "${{ inputs.all_locations }}" = "true" ]; then
+            ARGS="$ARGS --all-locations"
+          fi
+          ARGS="$ARGS --workers $WORKERS"
+          ARGS="$ARGS --max-salary-pages ${{ inputs.max_salary_pages }}"
+          if [ "${{ inputs.cs_only }}" = "true" ]; then
+            ARGS="$ARGS --cs-only"
+          fi
+          uv run python scripts/run_scrape.py $ARGS
+
+      - name: Validate scraped CSV (locations present)
+        if: ${{ inputs.phase == 'scrape' && inputs.with_locations == 'true' }}
+        run: |
+          FILE="data/raw/batch_${{ inputs.batch_start }}.csv"
+          if [ ! -f "$FILE" ]; then
+            echo "::error::Batch CSV not found: $FILE"
+            exit 1
+          fi
+          python - <<'PY'
+          import csv,sys
+          f="data/raw/batch_${{ inputs.batch_start }}.csv"
+          with open(f, newline='') as fh:
+              r=csv.DictReader(fh)
+              if 'location' not in r.fieldnames:
+                  print('missing location column')
+                  sys.exit(1)
+              if any((row.get('location') or '').strip() for row in r):
+                  sys.exit(0)
+              print('no populated location values found')
+              sys.exit(1)
+          PY
+
+      # --- Merge phase ---
+      - name: Merge batch data
+        if: ${{ inputs.phase == 'merge' }}
+        run: uv run python scripts/merge_data.py
+
+      # --- Commit results ---
+      - name: Commit data files
+        uses: stefanzweifel/git-auto-commit-action@v5
+        with:
+          commit_message: "data: ${{ inputs.phase }} (batch_start=${{ inputs.batch_start }}, size=${{ inputs.batch_size }})"
+          file_pattern: "data/**"
+
+  # ============================================================
+  # Full scrape: compute matrix -> parallel scrape -> merge
+  # ============================================================
+  setup-matrix:
+    if: ${{ inputs.phase == 'scrape-all' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      matrix: ${{ steps.compute.outputs.matrix }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: false
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Discover companies
+        run: |
+          ARGS="--max-pages ${{ inputs.max_pages }} --target ${{ inputs.target_companies }}"
+          if [ -n "${{ inputs.locations }}" ]; then
+            ARGS="$ARGS --locations ${{ inputs.locations }}"
+          fi
+          uv run python scripts/run_discover.py $ARGS
+
+      - name: Upload companies list
+        uses: actions/upload-artifact@v4
+        with:
+          name: companies-csv
+          path: data/companies.csv
+          retention-days: 1
+
+      - name: Compute batch matrix
+        id: compute
+        run: |
+          TOTAL=$(( $(wc -l < data/companies.csv) - 1 ))
+          BATCH=10
+          STARTS="["
+          FIRST=true
+          for ((i=0; i<TOTAL; i+=BATCH)); do
+            $FIRST || STARTS="$STARTS,"
+            STARTS="$STARTS$i"
+            FIRST=false
+          done
+          STARTS="$STARTS]"
+          echo "matrix={\"batch_start\":$STARTS}" >> "$GITHUB_OUTPUT"
+          echo "Matrix: $STARTS  (total=$TOTAL, batch=$BATCH)"
+
+  scrape-all:
+    if: ${{ inputs.phase == 'scrape-all' }}
+    needs: setup-matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      DELAY_MIN: "0.2"
+      DELAY_MAX: "0.6"
+      MAX_SALARY_PAGES: "${{ inputs.max_salary_pages }}"
+      WORKERS: "6"
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix: ${{ fromJson(needs.setup-matrix.outputs.matrix) }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: false
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Download companies list
+        uses: actions/download-artifact@v4
+        with:
+          name: companies-csv
+          path: data/
+
+      - name: Scrape batch starting at ${{ matrix.batch_start }}
+        run: |
+          ARGS="--start ${{ matrix.batch_start }} --size 10"
+          if [ "${{ inputs.with_locations }}" = "true" ]; then
+            ARGS="$ARGS --with-locations"
+          fi
+          if [ "${{ inputs.all_locations }}" = "true" ]; then
+            ARGS="$ARGS --all-locations"
+          fi
+          ARGS="$ARGS --workers $WORKERS"
+          ARGS="$ARGS --max-salary-pages ${{ inputs.max_salary_pages }}"
+          if [ "${{ inputs.cs_only }}" = "true" ]; then
+            ARGS="$ARGS --cs-only"
+          fi
+          uv run python scripts/run_scrape.py $ARGS
+
+      - name: Validate batch CSV (locations present)
+        if: ${{ inputs.with_locations == 'true' }}
+        run: |
+          FILE="data/raw/batch_${{ matrix.batch_start }}.csv"
+          if [ ! -f "$FILE" ]; then
+            echo "::error::Batch CSV not found: $FILE"
+            exit 1
+          fi
+          python - <<'PY'
+          import csv,sys
+          f="data/raw/batch_${{ matrix.batch_start }}.csv"
+          with open(f, newline='') as fh:
+              r=csv.DictReader(fh)
+              if 'location' not in r.fieldnames:
+                  print('missing location column')
+                  sys.exit(1)
+              if any((row.get('location') or '').strip() for row in r):
+                  sys.exit(0)
+              print('no populated location values found')
+              sys.exit(1)
+          PY
+
+      - name: Upload batch artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: batch-${{ matrix.batch_start }}
+          path: data/raw/batch_${{ matrix.batch_start }}.csv
+          retention-days: 1
+          if-no-files-found: ignore
+
+  merge-all:
+    if: ${{ inputs.phase == 'scrape-all' && !cancelled() }}
+    needs: scrape-all
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: false
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Download all batch artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: batch-*
+          path: data/raw/
+          merge-multiple: true
+
+      - name: Download companies list
+        uses: actions/download-artifact@v4
+        with:
+          name: companies-csv
+          path: data/
+
+      - name: List downloaded batches
+        run: |
+          echo "Batch files found:"
+          ls -lh data/raw/batch_*.csv 2>/dev/null || echo "  (none)"
+          COUNT=$(ls data/raw/batch_*.csv 2>/dev/null | wc -l)
+          echo "Total batch files: $COUNT"
+          if [ "$COUNT" -eq 0 ]; then
+            echo "::error::No batch files were produced. All scrape jobs failed."
+            exit 1
+          fi
+
+      - name: Merge all batches
+        run: uv run python scripts/merge_data.py
+
+      - name: Commit merged data
+        uses: stefanzweifel/git-auto-commit-action@v5
+        with:
+          commit_message: "data: scrape-all (all companies merged)"
+          file_pattern: "data/**"

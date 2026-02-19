@@ -1,0 +1,79 @@
+# ── Python ────────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.eggs/
+*.egg
+*.pyd
+
+# ── Virtual environments ───────────────────────────────────────────────────────
+.venv/
+venv/
+env/
+.conda/
+
+# ── Package managers ──────────────────────────────────────────────────────────
+# uv
+.uv/
+# pip
+pip-wheel-metadata/
+
+# ── Testing & coverage ────────────────────────────────────────────────────────
+.pytest_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# ── Type checking ─────────────────────────────────────────────────────────────
+.mypy_cache/
+.dmypy.json
+.pyright/
+
+# ── Linting ───────────────────────────────────────────────────────────────────
+.ruff_cache/
+
+# ── Notebooks ────────────────────────────────────────────────────────────────
+.marimo/
+.jupyter/
+*.ipynb_checkpoints/
+
+# ── Logs & profiling ─────────────────────────────────────────────────────────
+*.log
+*.prof
+*.lprof
+
+# ── IDEs & editors ───────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+*.suo
+*.user
+.vs/
+
+# ── OS artifacts ─────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# ── Secrets & environment ─────────────────────────────────────────────────────
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# ── Data ─────────────────────────────────────────────────────────────────────
+# Keep directory structure, ignore large raw batch files and debug dumps
+data/raw/*.csv
+!data/raw/.gitkeep
+data/debug_*.html
+data/salaries.csv
+
+# ── Notebooks (local-only, WIP) ───────────────────────────────────────────────
+notebooks/
