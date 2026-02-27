@@ -73,7 +73,6 @@ $RECYCLE.BIN/
 data/raw/*.csv
 !data/raw/.gitkeep
 data/debug_*.html
-data/salaries.csv
 
 # ── Notebooks (local-only, WIP) ───────────────────────────────────────────────
 notebooks/
