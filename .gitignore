@@ -38,8 +38,8 @@ htmlcov/
 
 # ── Notebooks ────────────────────────────────────────────────────────────────
 .marimo/
-.jupyter/
-*.ipynb_checkpoints/
+# .jupyter/
+# *.ipynb_checkpoints/
 
 # ── Logs & profiling ─────────────────────────────────────────────────────────
 *.log
@@ -75,4 +75,5 @@ data/raw/*.csv
 data/debug_*.html
 
 # ── Notebooks (local-only, WIP) ───────────────────────────────────────────────
-notebooks/
+# notebooks/
+salaries.pdf
